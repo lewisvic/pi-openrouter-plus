@@ -273,7 +273,7 @@ export default async function openrouterModelsExtension(pi: ExtensionAPI) {
 
   pi.registerCommand("openrouter-enrich", {
     description:
-      "Add provider/quantization variants for a model",
+      "Add provider/quantization/service-tier variants for a model",
     getArgumentCompletions: modelCompletions,
     handler: async (args, ctx) => {
       const modelId = args.trim();
@@ -323,7 +323,7 @@ export default async function openrouterModelsExtension(pi: ExtensionAPI) {
         const groups = groupEndpoints(target, endpoints);
         const lines: string[] = [
           `**${target.name}** (${target.id})`,
-          `${endpoints.length} endpoints across ${groups.length} provider/quantization variants:`,
+          `${endpoints.length} endpoints across ${groups.length} provider/quantization/service-tier variants:`,
           "",
         ];
 
@@ -332,9 +332,10 @@ export default async function openrouterModelsExtension(pi: ExtensionAPI) {
 
         for (const group of groups) {
           const r = group.route;
-          const label = r.quantization
-            ? `${r.providerName} · ${r.quantization}`
-            : r.providerName;
+          const labelParts = [r.providerName];
+          if (r.quantization) labelParts.push(r.quantization);
+          if (r.serviceTierLabel) labelParts.push(r.serviceTierLabel);
+          const label = labelParts.join(" · ");
           const pricing = buildVariantPricingInfo(target, group.endpoints);
           const health = formatEndpointHealth(r);
           const details = [pricing, health].filter(Boolean).join(" · ");

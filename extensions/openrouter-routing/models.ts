@@ -10,6 +10,7 @@ import {
   type EndpointGroup,
   type EnrichedResult,
   type InputType,
+  type ThinkingLevelMap,
 } from "./types.js";
 import { fetchModelEndpoints } from "./api.js";
 
@@ -57,12 +58,50 @@ function matchesReasoningNameHeuristic(id: string, name?: string): boolean {
   );
 }
 
+function hasReasoningMetadata(reasoning?: OpenRouterModel["reasoning"]): boolean {
+  return (
+    (Array.isArray(reasoning?.supported_efforts) && reasoning.supported_efforts.length > 0) ||
+    reasoning?.default_effort !== undefined ||
+    reasoning?.default_enabled === true
+  );
+}
+
 export function isReasoningModel(m: OpenRouterModel): boolean {
   return (
     supportsReasoningParameter(m.supported_parameters) ||
     hasReasoningDefaults(m.default_parameters) ||
+    hasReasoningMetadata(m.reasoning) ||
     matchesReasoningNameHeuristic(m.id, m.name)
   );
+}
+
+const EFFORT_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
+
+/**
+ * Derive pi's thinkingLevelMap from OpenRouter's declared supported efforts.
+ * Returns undefined when the API doesn't declare supported_efforts so existing
+ * fallback behavior is preserved for endpoints without this metadata.
+ */
+export function deriveThinkingLevelMap(reasoning?: OpenRouterModel["reasoning"]): ThinkingLevelMap | undefined {
+  const supported = reasoning?.supported_efforts;
+  if (!Array.isArray(supported) || supported.length === 0) return undefined;
+
+  const efforts = new Set(
+    supported
+      .filter((effort): effort is string => typeof effort === "string")
+      .map((effort) => effort.trim().toLowerCase())
+      .filter(Boolean),
+  );
+  if (efforts.size === 0) return undefined;
+
+  const map: ThinkingLevelMap = {
+    // Pi's OpenRouter format sends `reasoning.effort: "none"` when thinking is off.
+    off: reasoning?.mandatory === true ? null : efforts.has("none") ? "none" : null,
+  };
+  for (const level of EFFORT_LEVELS) {
+    map[level] = efforts.has(level) ? level : null;
+  }
+  return map;
 }
 
 function isReasoningEndpoint(endpoint: OpenRouterEndpoint): boolean | undefined {
@@ -118,11 +157,11 @@ function applyBuiltinOpenRouterMetadata(model: ProviderModelConfig): ProviderMod
     reasoning: model.reasoning || builtin.reasoning,
   };
 
-  if (builtin.thinkingLevelMap || model.thinkingLevelMap) {
-    merged.thinkingLevelMap = {
-      ...(builtin.thinkingLevelMap ?? {}),
-      ...(model.thinkingLevelMap ?? {}),
-    };
+  if (builtin.thinkingLevelMap) {
+    // Pi's built-in metadata is verified, so keep its map over the live API derivative.
+    merged.thinkingLevelMap = builtin.thinkingLevelMap;
+  } else if (model.thinkingLevelMap) {
+    merged.thinkingLevelMap = model.thinkingLevelMap;
   }
 
   if (builtin.headers || model.headers) {
@@ -147,6 +186,7 @@ export function toProviderModel(m: OpenRouterModel): ProviderModelConfig {
     id: m.id,
     name: m.name || m.id,
     reasoning: isReasoningModel(m),
+    thinkingLevelMap: deriveThinkingLevelMap(m.reasoning),
     input: supportsImages(m.architecture) ? (["text", "image"] as InputType[]) : (["text"] as InputType[]),
     cost: {
       input: costOrFallback(parseCost(m.pricing?.prompt), 0),
@@ -157,6 +197,42 @@ export function toProviderModel(m: OpenRouterModel): ProviderModelConfig {
     contextWindow: m.context_length || 128000,
     maxTokens: m.top_provider?.max_completion_tokens || 16384,
   });
+}
+
+const ROUTING_SUFFIXES = [
+  { suffix: "nitro", label: "Nitro" },
+  { suffix: "floor", label: "Floor" },
+] as const;
+
+/**
+ * Convert the live catalog into provider models and add OpenRouter's generic
+ * routing shortcut variants (e.g. `:nitro` for throughput and `:floor` for price).
+ * OpenRouter accepts these suffixes on base model IDs, but does not list them in
+ * the /models response, so register aliases that inherit the base metadata.
+ */
+export function toProviderModels(rawModels: OpenRouterModel[]): ProviderModelConfig[] {
+  const baseModels = rawModels.map(toProviderModel);
+  const seen = new Set(baseModels.map((model) => model.id));
+  const suffixModels: ProviderModelConfig[] = [];
+
+  for (let i = 0; i < rawModels.length; i++) {
+    const raw = rawModels[i]!;
+    const base = baseModels[i]!;
+    if (raw.id.includes(":")) continue;
+
+    for (const { suffix, label } of ROUTING_SUFFIXES) {
+      const id = `${raw.id}:${suffix}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      suffixModels.push({
+        ...base,
+        id,
+        name: `${base.name} — ${label}`,
+      });
+    }
+  }
+
+  return [...baseModels, ...suffixModels];
 }
 
 // ---------- Variant ID / name creation ----------
@@ -176,13 +252,28 @@ function getProviderSlug(endpoint: OpenRouterEndpoint): string {
   return fromTag || slugifyProvider(endpoint.provider_name);
 }
 
-export function createVariantId(baseModelId: string, providerSlug: string, quantization?: string): string {
-  const routeLabel = quantization ? `${providerSlug}:${quantization.toLowerCase()}` : providerSlug;
-  return `${ENRICHED_MODEL_PREFIX}${routeLabel}:${baseModelId}`;
+export function createVariantId(
+  baseModelId: string,
+  providerSlug: string,
+  quantization?: string,
+  serviceTier?: string,
+): string {
+  const routeParts = [providerSlug];
+  if (quantization) routeParts.push(quantization.toLowerCase());
+  if (serviceTier) routeParts.push(serviceTier.toLowerCase());
+  return `${ENRICHED_MODEL_PREFIX}${routeParts.join(":")}:${baseModelId}`;
 }
 
-function createVariantName(baseName: string, providerName: string, quantization?: string): string {
-  return quantization ? `${providerName} · ${quantization} — ${baseName}` : `${providerName} — ${baseName}`;
+function createVariantName(
+  baseName: string,
+  providerName: string,
+  quantization?: string,
+  serviceTierLabel?: string,
+): string {
+  const parts = [providerName];
+  if (quantization) parts.push(quantization);
+  if (serviceTierLabel) parts.push(serviceTierLabel);
+  return `${parts.join(" · ")} — ${baseName}`;
 }
 
 // ---------- Endpoint grouping ----------
@@ -191,6 +282,23 @@ function normalizeQuantizationForGrouping(value?: string): string | undefined {
   const normalized = (value || "").trim().toLowerCase();
   if (!normalized || normalized === "unknown") return undefined;
   return normalized;
+}
+
+function normalizeServiceTier(value?: string | null): string | undefined {
+  const normalized = (value || "").trim().toLowerCase();
+  if (!normalized || normalized === "default" || normalized === "standard") return undefined;
+  if (normalized === "fast") return "priority";
+  return normalized;
+}
+
+function getServiceTierLabel(endpoint: OpenRouterEndpoint, serviceTier?: string): string | undefined {
+  if (!serviceTier) return undefined;
+  const tagParts = endpoint.tag?.trim().toLowerCase().split("/") || [];
+  const tierSuffix = tagParts.length > 1 ? tagParts[tagParts.length - 1] : undefined;
+  if (tierSuffix && tierSuffix !== "default" && tierSuffix !== "standard") {
+    return tierSuffix;
+  }
+  return serviceTier === "priority" ? "fast" : serviceTier;
 }
 
 export function groupEndpoints(
@@ -204,8 +312,10 @@ export function groupEndpoints(
     const providerName = endpoint.provider_name || providerSlug;
     const quantizationNorm = normalizeQuantizationForGrouping(endpoint.quantization);
     const quantizationRaw = endpoint.quantization?.trim() || undefined;
-    const syntheticId = createVariantId(base.id, providerSlug, quantizationNorm);
-    const key = `${providerSlug}::${quantizationNorm || "default"}`;
+    const serviceTier = normalizeServiceTier(endpoint.service_tier);
+    const serviceTierLabel = getServiceTierLabel(endpoint, serviceTier);
+    const syntheticId = createVariantId(base.id, providerSlug, quantizationNorm, serviceTier);
+    const key = `${providerSlug}::${quantizationNorm || "default"}::${serviceTier || "standard"}`;
 
     const group = groups.get(key);
     if (group) {
@@ -219,6 +329,8 @@ export function groupEndpoints(
           providerName,
           quantization: quantizationNorm,
           quantizationRaw,
+          serviceTier,
+          serviceTierLabel,
         },
         endpoints: [endpoint],
       });
@@ -242,7 +354,9 @@ export function groupEndpoints(
   return Array.from(groups.values()).sort((a, b) => {
     const providerCompare = a.route.providerName.localeCompare(b.route.providerName);
     if (providerCompare !== 0) return providerCompare;
-    return (a.route.quantization || "").localeCompare(b.route.quantization || "");
+    const quantCompare = (a.route.quantization || "").localeCompare(b.route.quantization || "");
+    if (quantCompare !== 0) return quantCompare;
+    return (a.route.serviceTier || "").localeCompare(b.route.serviceTier || "");
   });
 }
 
@@ -260,7 +374,12 @@ function buildVariantModel(
 
   return {
     id: route.syntheticId,
-    name: createVariantName(fallback.name, route.providerName, route.quantization),
+    name: createVariantName(
+      fallback.name,
+      route.providerName,
+      route.quantization,
+      route.serviceTierLabel,
+    ),
     api: fallback.api,
     baseUrl: fallback.baseUrl,
     reasoning: endpointReasoning.length > 0 ? endpointReasoning.some(Boolean) : fallback.reasoning,

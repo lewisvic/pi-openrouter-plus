@@ -55,6 +55,9 @@ export function createStreamFactory(routes: ReadonlyMap<string, RouteVariant>) {
         return {
           ...record,
           model: route.baseModelId,
+          // Pin the selected tier explicitly. "default" keeps priority endpoints
+          // out of standard-tier selections.
+          service_tier: route.serviceTier ?? "default",
           provider: existingProvider,
         };
       },

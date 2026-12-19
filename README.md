@@ -1,6 +1,6 @@
 ![Preview](https://raw.githubusercontent.com/olixis/pi-openrouter-plus/main/assets/preview.png)
 
-# pi-openrouter-realtime v0.3.7
+# pi-openrouter-realtime v0.3.8
 
 Pi extension for OpenRouter that loads the latest models from OpenRouter in real time, with provider/quantization enrichment, endpoint health indicators, credit balance display, interactive model picker, and tab-completion.
 
@@ -9,6 +9,13 @@ Once the extension is installed and your OpenRouter credential is configured in 
 Npm package:
 
 - `pi-openrouter-realtime`
+
+## What's New in v0.3.8
+
+- **Derived thinking levels for new OpenRouter models** — live sync now reads OpenRouter's `reasoning.supported_efforts` metadata and builds a `thinkingLevelMap` for models missing from Pi's built-in catalog, so `--thinking max` stays `max` instead of clamping to `high`
+- **Selectable routing variants** — the synced catalog now registers OpenRouter's `:nitro` and `:floor` routing shortcut variants for base models, inheriting the base model's thinking metadata
+- **Service-tier variants** — enrichment now separates and pins OpenRouter service tiers (`fast`/`priority`, `flex`, `ultrafast`), so variants like `Modal · fast` are selectable independently of standard `Modal`
+- **Full output token limits preserved** — chat streams pass `maxTokens` through untouched; there is no 512-token output cap
 
 ## What's New in v0.3.7
 

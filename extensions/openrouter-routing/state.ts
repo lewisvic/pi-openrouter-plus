@@ -3,7 +3,7 @@ import type {
   RouteVariant,
   SyncSnapshot,
 } from "./types.js";
-import { toProviderModel, enrichModel } from "./models.js";
+import { toProviderModels, enrichModel } from "./models.js";
 import { fetchModels, getCachedModels } from "./api.js";
 import type { OpenRouterModel } from "./types.js";
 
@@ -41,7 +41,7 @@ export interface SyncPlainResult {
 
 export async function buildPlainSync(apiKey?: string, force?: boolean): Promise<SyncPlainResult> {
   const rawModels = await fetchModels(apiKey, force);
-  const models = rawModels.map(toProviderModel);
+  const models = toProviderModels(rawModels);
   return {
     models,
     routes: new Map(),
@@ -64,7 +64,7 @@ export async function buildEnrichedSync(
   force?: boolean,
 ): Promise<SyncEnrichResult> {
   const rawModels = await fetchModels(apiKey, force);
-  const baseModels = rawModels.map(toProviderModel);
+  const baseModels = toProviderModels(rawModels);
 
   const routes = new Map<string, RouteVariant>();
   const enrichedModelIds = new Set<string>();

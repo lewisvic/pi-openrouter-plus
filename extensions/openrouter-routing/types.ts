@@ -2,7 +2,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 
 export type InputType = "text" | "image";
 export type SyncMode = "plain" | "enriched";
-export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh";
+export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 export type ThinkingLevelMap = Partial<Record<ThinkingLevel, string | null>>;
 
 // ---------- OpenRouter API response types ----------
@@ -26,6 +26,13 @@ export interface OpenRouterArchitecture {
   tokenizer?: string;
 }
 
+export interface OpenRouterReasoning {
+  mandatory?: boolean;
+  default_enabled?: boolean;
+  supported_efforts?: string[];
+  default_effort?: string;
+}
+
 export interface OpenRouterModel {
   id: string;
   name: string;
@@ -38,6 +45,7 @@ export interface OpenRouterModel {
   architecture?: OpenRouterArchitecture;
   supported_parameters?: string[];
   default_parameters?: Record<string, unknown>;
+  reasoning?: OpenRouterReasoning;
   per_request_limits?: { prompt_tokens?: number; completion_tokens?: number } | null;
 }
 
@@ -53,6 +61,7 @@ export interface OpenRouterEndpoint {
   provider_name?: string;
   tag?: string;
   quantization?: string;
+  service_tier?: string | null;
   context_length?: number;
   max_completion_tokens?: number;
   max_prompt_tokens?: number;
@@ -119,6 +128,8 @@ export interface RouteVariant {
   providerName: string;
   quantization?: string;
   quantizationRaw?: string;
+  serviceTier?: string;
+  serviceTierLabel?: string;
   endpointStatus?: number;
   uptimePct?: number;
   latencyP50?: number;
