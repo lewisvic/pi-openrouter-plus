@@ -130,6 +130,8 @@ export interface RouteVariant {
   quantizationRaw?: string;
   serviceTier?: string;
   serviceTierLabel?: string;
+  /** Provider slugs tried after this variant's provider, in order. */
+  fallbackProviderSlugs?: string[];
   endpointStatus?: number;
   uptimePct?: number;
   latencyP50?: number;

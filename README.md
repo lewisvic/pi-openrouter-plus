@@ -1,6 +1,6 @@
 ![Preview](https://raw.githubusercontent.com/olixis/pi-openrouter-plus/main/assets/preview.png)
 
-# pi-openrouter-realtime v0.3.8
+# pi-openrouter-realtime v0.4.0
 
 Pi extension for OpenRouter that loads the latest models from OpenRouter in real time, with provider/quantization enrichment, endpoint health indicators, credit balance display, interactive model picker, and tab-completion.
 
@@ -9,6 +9,13 @@ Once the extension is installed and your OpenRouter credential is configured in 
 Npm package:
 
 - `pi-openrouter-realtime`
+
+## What's New in v0.4.0
+
+- **Saved enrichments persist across sessions** — enriched provider/quantization variants are stored in `~/.pi/agent/openrouter-routing.json` and restored automatically at startup, so saved `@or:` model selections no longer become stale in new sessions
+- **Primary provider with automatic fallback** — enriched requests now prefer the selected provider first for prompt-cache affinity, then fall back through other providers (prioritizing matching quantization, caching support, and endpoint health) instead of hard-failing when the selected provider disappears
+- **Stale variant recovery** — saved `@or:` model ids are parsed back into a base model + provider preference when their route is missing, so requests keep working instead of throwing a stale-variant error
+- **Enrichment management** — `/openrouter-sync` refreshes the catalog while re-applying saved enrichments; use `/openrouter-sync --clear` or `/openrouter-unenrich <model-id>` to remove them
 
 ## What's New in v0.3.8
 
@@ -170,8 +177,10 @@ pi -e git:github.com/olixis/pi-openrouter-plus
 
 | Command | Description |
 |---|---|
-| `/openrouter-sync` | Fetch latest OpenRouter models and restore the plain model list |
-| `/openrouter-enrich <model-id>` | Add provider/quantization variants for one model |
+| `/openrouter-sync` | Fetch latest OpenRouter models and re-apply saved enrichments |
+| `/openrouter-sync --clear` | Fetch latest OpenRouter models and remove all saved enrichments |
+| `/openrouter-unenrich <model-id>` | Remove the saved enrichment for one model |
+| `/openrouter-enrich <model-id>` | Add and save provider/quantization variants for one model |
 | `/openrouter-enrich` | Search → pick a model interactively (no args) |
 | `/openrouter-preview <model-id>` | Preview endpoint variants with health data (read-only) |
 | `/openrouter-preview` | Search → pick a model to preview (no args) |
@@ -217,10 +226,12 @@ DeepSeek: DeepSeek R1 (deepseek/deepseek-r1)
 ## Behavior
 
 - After the extension is installed and OpenRouter auth is configured, each new pi session syncs the latest OpenRouter model list automatically
-- Enrichment is intentionally simple: you enrich one selected model at a time
+- Enrichment is intentionally simple: you enrich one selected model at a time, and saved enrichments persist across sessions in your pi agent directory
 - Quantization variants are exposed as separate model choices when available
-- Enriched variants are translated into OpenRouter provider routing fields at request time
-- If you want to refresh manually or go back to the default list, run `/openrouter-sync`
+- Enriched variants are translated into OpenRouter provider routing fields at request time, keeping the selected provider first for cache affinity and allowing automatic provider fallback
+- If a saved variant id is missing from the current enriched list, it is resolved from the id itself and routed with the same preferred provider + fallback behavior instead of failing as stale
+- Run `/openrouter-sync` to refresh the catalog and re-apply saved enrichments, or `/openrouter-sync --clear` to restore the plain list
+- Subagent sessions that load extensions (for example `pi-subagents-lite` with its default `extensions: true`) inherit provider routing automatically: saved enrichments are stored in the shared pi agent directory and restored by the child session's extension instance. If a subagent disables extensions (`extensions: false`, `loadExtensionsImplicitly: false`, or `exclude_extensions` excluding this package), its child session cannot apply `@or:` provider routing.
 - Preview output also includes search-related model info (id, name, terms, description) plus pricing and endpoint health
 
 ## Architecture (v0.3.x improvements)

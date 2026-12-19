@@ -301,6 +301,72 @@ function getServiceTierLabel(endpoint: OpenRouterEndpoint, serviceTier?: string)
   return serviceTier === "priority" ? "fast" : serviceTier;
 }
 
+function compareFallbackRoutes(a: RouteVariant, b: RouteVariant, reference: RouteVariant): number {
+  const sameQuantA = reference.quantization && a.quantization === reference.quantization ? 1 : 0;
+  const sameQuantB = reference.quantization && b.quantization === reference.quantization ? 1 : 0;
+  if (sameQuantA !== sameQuantB) return sameQuantB - sameQuantA;
+
+  const cacheA = a.supportsCaching ? 1 : 0;
+  const cacheB = b.supportsCaching ? 1 : 0;
+  if (cacheA !== cacheB) return cacheB - cacheA;
+
+  const statusA = a.endpointStatus ?? -99;
+  const statusB = b.endpointStatus ?? -99;
+  if (statusA !== statusB) return statusB - statusA;
+
+  const uptimeA = a.uptimePct ?? -1;
+  const uptimeB = b.uptimePct ?? -1;
+  if (uptimeA !== uptimeB) return uptimeB - uptimeA;
+
+  const latencyA = a.latencyP50;
+  const latencyB = b.latencyP50;
+  if (latencyA !== undefined && latencyB === undefined) return -1;
+  if (latencyA === undefined && latencyB !== undefined) return 1;
+  if (latencyA !== undefined && latencyB !== undefined && latencyA !== latencyB) {
+    return latencyA - latencyB;
+  }
+
+  const quantCompare = (a.quantization || "").localeCompare(b.quantization || "");
+  if (quantCompare !== 0) return quantCompare;
+  return a.providerName.localeCompare(b.providerName);
+}
+
+/**
+ * Fill fallback provider slugs for each route variant based on the other
+ * variants available for the same base model. The selected provider stays
+ * first for prompt-cache affinity; fallbacks are only used when it is slow or
+ * unavailable.
+ */
+export function applyFallbackProviders(routes: ReadonlyMap<string, RouteVariant>): void {
+  const byBase = new Map<string, RouteVariant[]>();
+  for (const route of routes.values()) {
+    const list = byBase.get(route.baseModelId);
+    if (list) list.push(route);
+    else byBase.set(route.baseModelId, [route]);
+  }
+
+  for (const groupRoutes of byBase.values()) {
+    for (const route of groupRoutes) {
+      const seen = new Set<string>([route.providerSlug]);
+      const fallbacks: string[] = [];
+      const candidates = groupRoutes
+        .filter((candidate) => candidate.providerSlug !== route.providerSlug)
+        .sort((a, b) => compareFallbackRoutes(a, b, route));
+      for (const candidate of candidates) {
+        if (seen.has(candidate.providerSlug)) continue;
+        seen.add(candidate.providerSlug);
+        fallbacks.push(candidate.providerSlug);
+      }
+      for (const slug of route.fallbackProviderSlugs ?? []) {
+        if (!slug || seen.has(slug)) continue;
+        seen.add(slug);
+        fallbacks.push(slug);
+      }
+      route.fallbackProviderSlugs = fallbacks;
+    }
+  }
+}
+
 export function groupEndpoints(
   base: OpenRouterModel,
   endpoints: OpenRouterEndpoint[],
@@ -351,13 +417,16 @@ export function groupEndpoints(
     group.route.supportsCaching = group.endpoints.some((e) => e.supports_implicit_caching);
   }
 
-  return Array.from(groups.values()).sort((a, b) => {
+  const result = Array.from(groups.values()).sort((a, b) => {
     const providerCompare = a.route.providerName.localeCompare(b.route.providerName);
     if (providerCompare !== 0) return providerCompare;
     const quantCompare = (a.route.quantization || "").localeCompare(b.route.quantization || "");
     if (quantCompare !== 0) return quantCompare;
     return (a.route.serviceTier || "").localeCompare(b.route.serviceTier || "");
   });
+
+  applyFallbackProviders(new Map(result.map((group) => [group.route.syntheticId, group.route])));
+  return result;
 }
 
 // ---------- Variant model building ----------

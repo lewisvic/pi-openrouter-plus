@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
+  ENRICHED_MODEL_PREFIX,
   OPENROUTER_BASE_URL,
   PROVIDER_NAME,
   type ProviderModelConfig,
@@ -18,6 +19,11 @@ import {
   commitSnapshot,
   getCachedModelList,
 } from "./state.js";
+import {
+  removePersistedEnrichment,
+  clearPersistedEnrichments,
+  getStoreFilePath,
+} from "./store.js";
 
 const REFERER_HEADER = "https://github.com/olixis/pi-openrouter-plus";
 const APP_TITLE = "pi-openrouter-realtime";
@@ -127,7 +133,12 @@ export default async function openrouterModelsExtension(pi: ExtensionAPI) {
         "HTTP-Referer": REFERER_HEADER,
         "X-Title": APP_TITLE,
       },
-      streamSimple: createStreamFactory(routes),
+      streamSimple: createStreamFactory(
+        routes,
+        models
+          .map((model) => model.id)
+          .filter((id) => !id.startsWith(ENRICHED_MODEL_PREFIX)),
+      ),
     });
   }
 
@@ -144,7 +155,7 @@ export default async function openrouterModelsExtension(pi: ExtensionAPI) {
       const result = await buildPlainSync(process.env.OPENROUTER_API_KEY, true);
 
       if (isStale(generation)) return;
-      commitSnapshot(generation, result.models, result.routes);
+      commitSnapshot(generation, result.models, result.routes, result.enrichedModelIds);
       registerWithSnapshot(result.models, result.routes);
     } catch {
       // Keep startup resilient. If OpenRouter is temporarily unavailable, Pi's
@@ -155,21 +166,28 @@ export default async function openrouterModelsExtension(pi: ExtensionAPI) {
 
   await bootstrapPlainSync();
 
-  async function syncPlain(ctx: any, silent = false, force = false) {
+  async function syncPlain(
+    ctx: any,
+    silent = false,
+    force = false,
+    refreshEnrichments = false,
+  ) {
     const generation = nextGeneration();
 
     try {
       const apiKey = await ctx.modelRegistry.getApiKeyForProvider(PROVIDER_NAME);
       if (!silent) ctx.ui.notify("Fetching OpenRouter models...", "info");
 
-      const result = await buildPlainSync(apiKey, force);
+      const result = await buildPlainSync(apiKey, force, refreshEnrichments);
 
       if (isStale(generation)) return;
-      commitSnapshot(generation, result.models, result.routes);
+      commitSnapshot(generation, result.models, result.routes, result.enrichedModelIds);
       registerWithSnapshot(result.models, result.routes);
 
       if (!silent) {
-        ctx.ui.notify(`OpenRouter: ${result.modelCount} models synced`, "info");
+        const enrichedCount = result.enrichedModelIds.size;
+        const enrichLabel = enrichedCount > 0 ? `, ${enrichedCount} enriched` : "";
+        ctx.ui.notify(`OpenRouter: ${result.modelCount} models synced${enrichLabel}`, "info");
       }
     } catch (err: any) {
       if (!silent) ctx.ui.notify(`OpenRouter sync failed: ${err?.message}`, "error");
@@ -252,7 +270,7 @@ export default async function openrouterModelsExtension(pi: ExtensionAPI) {
     try {
       const apiKey = await ctx.modelRegistry.getApiKeyForProvider(PROVIDER_NAME);
       if (apiKey) {
-        await syncPlain(ctx, true, true);
+        await syncPlain(ctx, true, true, true);
         updateStatusBar(ctx);
       }
     } catch {
@@ -263,10 +281,39 @@ export default async function openrouterModelsExtension(pi: ExtensionAPI) {
   // ---------- Commands ----------
 
   pi.registerCommand("openrouter-sync", {
-    description: "Fetch latest OpenRouter models and restore the plain model list",
-    handler: async (_args, ctx) => {
+    description:
+      "Refresh OpenRouter models and re-apply saved enrichments (use --clear to remove them)",
+    handler: async (args, ctx) => {
+      const clearRequested = args.trim().toLowerCase() === "--clear";
       invalidateAllCaches();
-      await syncPlain(ctx, false, true);
+      if (clearRequested) {
+        const removed = clearPersistedEnrichments();
+        ctx.ui.notify(`OpenRouter: cleared ${removed} saved enrichment(s)`, "info");
+      }
+      await syncPlain(ctx, false, true, !clearRequested);
+      updateStatusBar(ctx);
+    },
+  });
+
+  pi.registerCommand("openrouter-unenrich", {
+    description: "Remove a saved provider/quantization enrichment for a model",
+    getArgumentCompletions: modelCompletions,
+    handler: async (args, ctx) => {
+      const modelId = args.trim();
+      if (!modelId) {
+        ctx.ui.notify("Usage: /openrouter-unenrich <model-id>", "warning");
+        return;
+      }
+
+      const removed = removePersistedEnrichment(modelId);
+      if (!removed) {
+        ctx.ui.notify(`OpenRouter: no saved enrichment for ${modelId}`, "warning");
+        return;
+      }
+
+      invalidateAllCaches();
+      await syncPlain(ctx, false, true, false);
+      ctx.ui.notify(`OpenRouter: removed saved enrichment for ${modelId}`, "info");
       updateStatusBar(ctx);
     },
   });
@@ -330,6 +377,10 @@ export default async function openrouterModelsExtension(pi: ExtensionAPI) {
         lines.push(...buildPreviewSearchInfo(target), "");
         lines.push("**Endpoint variants**", "");
 
+        const providerNamesBySlug = new Map(
+          groups.map((group) => [group.route.providerSlug, group.route.providerName]),
+        );
+
         for (const group of groups) {
           const r = group.route;
           const labelParts = [r.providerName];
@@ -338,7 +389,12 @@ export default async function openrouterModelsExtension(pi: ExtensionAPI) {
           const label = labelParts.join(" · ");
           const pricing = buildVariantPricingInfo(target, group.endpoints);
           const health = formatEndpointHealth(r);
-          const details = [pricing, health].filter(Boolean).join(" · ");
+          const fallbackNames = (r.fallbackProviderSlugs ?? [])
+            .map((slug) => providerNamesBySlug.get(slug) ?? slug);
+          const fallbackText = fallbackNames.length > 0
+            ? `fallback: ${fallbackNames.join(" → ")}`
+            : undefined;
+          const details = [pricing, health, fallbackText].filter(Boolean).join(" · ");
           lines.push(`• **${label}**${details ? ` — ${details}` : ""}`);
         }
 
@@ -438,6 +494,8 @@ export default async function openrouterModelsExtension(pi: ExtensionAPI) {
       } else {
         lines.push("Last sync: never");
       }
+
+      lines.push(`Saved enrichments file: ${getStoreFilePath()}`);
 
       emitMessage(pi, lines.join("\n"));
     },
